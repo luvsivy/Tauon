@@ -4,7 +4,7 @@
 
 Discord has no client-side upload API, so local art has to live on a public URL
 its media proxy can fetch. Litterbox (litterbox.catbox.moe, 3 day expiry) is the
-default host, with kappa.gay available as an alternative.
+default host, with atm.rip available as an alternative.
 
 Embedded art is always allowed. A file on disk is only published if its name
 looks like cover art and it isn't loose in the user's home, Documents,
@@ -31,18 +31,19 @@ if TYPE_CHECKING:
 	from tauon.t_modules.t_main import Tauon, TrackClass
 
 HOST_LITTERBOX = "litterbox"
-HOST_KAPPA = "kappa"
+HOST_ATM = "atm"
 HOST_LABELS = {
 	HOST_LITTERBOX: "Litterbox",
-	HOST_KAPPA: "kappa.gay",
+	HOST_ATM: "atm.rip",
 }
 
 API_URL = "https://litterbox.catbox.moe/resources/internals/api.php"
-KAPPA_API_URL = "https://kappa.gay/api/upload"
+ATM_API_URL = "https://atm.rip/up"
 
 # Litterbox accepts 1h, 12h, 24h and 72h
 RETENTION = "72h"
-RETENTION_S = 72 * 60 * 60
+ATM_RETENTION = "1d"
+RETENTION_SECONDS = {HOST_LITTERBOX: 72 * 60 * 60, HOST_ATM: 24 * 60 * 60}
 # Expire links early so we never hand Discord one that dies mid-display
 EXPIRY_MARGIN_S = 30 * 60
 
@@ -185,13 +186,16 @@ class LitterboxCache:
 					uploaded_at = float(record["time"])
 				except Exception:
 					continue
-				if isinstance(url, str) and url.startswith("https://"):
-					if ":" in raw_key:
-						cache_key = raw_key
-					else:
-						inferred_host = HOST_KAPPA if url.startswith("https://kappa.gay/") else HOST_LITTERBOX
-						cache_key = f"{inferred_host}:{raw_key}"
-					self.entries[cache_key] = (url, uploaded_at)
+				if not isinstance(url, str) or not url.startswith("https://"):
+					continue
+				host, separator, digest = raw_key.partition(":")
+				if not separator:
+					host, digest = HOST_LITTERBOX, raw_key
+				if host not in HOST_LABELS or url.startswith("https://kappa.gay/"):
+					continue
+				if host == HOST_ATM and not url.startswith("https://atm.rip/"):
+					continue
+				self.entries[f"{host}:{digest}"] = (url, uploaded_at)
 
 			removed = self._prune_locked()
 			logging.info(
@@ -222,8 +226,11 @@ class LitterboxCache:
 
 	def _prune_locked(self) -> int:
 		"""Drop links that have expired. Caller holds the lock."""
-		cutoff = time.time() - (RETENTION_S - EXPIRY_MARGIN_S)
-		expired = [d for d, (_, at) in self.entries.items() if at <= cutoff]
+		now = time.time()
+		expired = [
+			key for key, (_, uploaded_at) in self.entries.items()
+			if now - uploaded_at >= RETENTION_SECONDS[key.partition(":")[0]] - EXPIRY_MARGIN_S
+		]
 		for digest in expired:
 			del self.entries[digest]
 
@@ -242,7 +249,7 @@ class LitterboxCache:
 			if record is None:
 				return None
 			url, uploaded_at = record
-			if uploaded_at <= time.time() - (RETENTION_S - EXPIRY_MARGIN_S):
+			if uploaded_at <= time.time() - (RETENTION_SECONDS[host] - EXPIRY_MARGIN_S):
 				# Gone at host's end, so let the caller upload again
 				del self.entries[key]
 				return None
@@ -403,35 +410,41 @@ def _upload_litterbox(data: bytes, agent: str, filename: str) -> str | None:
 	return body
 
 
-def _upload_kappa(data: bytes, agent: str, filename: str) -> str | None:
-	"POST the art to kappa.gay, returning the public URL or None."
+def _upload_atm(data: bytes, agent: str, filename: str) -> str | None:
+	"POST the art to atm.rip, returning the public URL or None."
+	headers = {"User-Agent": agent}
+	token = os.environ.get("ATM_RIP_TOKEN", "").strip()
+	if token:
+		headers["Authorization"] = f"Bearer {token}"
+
 	try:
 		response = requests.post(
-			KAPPA_API_URL,
+			ATM_API_URL,
+			data={"expires": ATM_RETENTION},
 			files={"file": (filename, data, "image/jpeg")},
-			headers={"User-Agent": agent},
+			headers=headers,
 			timeout=30,
 		)
 	except Exception:
-		logging.exception("kappa.gay: upload request failed")
+		logging.exception("atm.rip: upload request failed")
 		return None
 
 	if response.status_code != 200:
 		body = (response.text or "").strip()
 		logging.warning(
-			f"kappa.gay: upload rejected (HTTP {response.status_code}): {body[:200]!r}")
+			f"atm.rip: upload rejected (HTTP {response.status_code}): {body[:200]!r}")
 		return None
 
 	try:
 		payload = response.json()
 	except Exception:
 		body = (response.text or "").strip()
-		logging.warning(f"kappa.gay: invalid JSON response: {body[:200]!r}")
+		logging.warning(f"atm.rip: invalid JSON response: {body[:200]!r}")
 		return None
 
-	link = payload.get("link") if isinstance(payload, dict) else None
-	if not isinstance(link, str) or not link.startswith("https://"):
-		logging.warning(f"kappa.gay: unexpected response payload: {str(payload)[:200]!r}")
+	link = payload.get("url") if isinstance(payload, dict) else None
+	if not isinstance(link, str) or not link.startswith("https://atm.rip/"):
+		logging.warning(f"atm.rip: unexpected response payload: {str(payload)[:200]!r}")
 		return None
 	return link
 
@@ -439,8 +452,8 @@ def _upload_kappa(data: bytes, agent: str, filename: str) -> str | None:
 def _upload(data: bytes, agent: str, host: str = HOST_LITTERBOX) -> str | None:
 	"POST the art to the selected host, returning the public URL or None."
 	filename = hashlib.sha256(data).hexdigest()[:16] + ".jpg"
-	if host == HOST_KAPPA:
-		return _upload_kappa(data, agent, filename)
+	if host == HOST_ATM:
+		return _upload_atm(data, agent, filename)
 	return _upload_litterbox(data, agent, filename)
 
 

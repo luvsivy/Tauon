@@ -21,7 +21,8 @@ def _make_png_bytes() -> bytes:
 	return buf.getvalue()
 
 
-def test_upload_litterbox_and_kappa_payloads() -> None:
+def test_upload_litterbox_and_atm_payloads(monkeypatch) -> None:
+	monkeypatch.delenv("ATM_RIP_TOKEN", raising=False)
 	data = b"fake-jpeg-bytes"
 	mock_resp = MagicMock(status_code=200, text="https://litter.catbox.moe/abc123.jpg\n")
 	with patch.object(t_litterbox.requests, "post", return_value=mock_resp) as post:
@@ -34,33 +35,33 @@ def test_upload_litterbox_and_kappa_payloads() -> None:
 		assert kwargs["headers"] == {"User-Agent": "TauonTest/1.0"}
 
 	mock_resp = MagicMock(status_code=200)
-	mock_resp.json.return_value = {"id": "7U4Oo8", "link": "https://kappa.gay/7U4Oo8"}
+	mock_resp.json.return_value = {"url": "https://atm.rip/7U4Oo8"}
 	with patch.object(t_litterbox.requests, "post", return_value=mock_resp) as post:
-		url = t_litterbox._upload(data, "TauonTest/1.0", host=t_litterbox.HOST_KAPPA)
-		assert url == "https://kappa.gay/7U4Oo8"
+		url = t_litterbox._upload(data, "TauonTest/1.0", host=t_litterbox.HOST_ATM)
+		assert url == "https://atm.rip/7U4Oo8"
 		args, kwargs = post.call_args
-		assert args[0] == t_litterbox.KAPPA_API_URL
-		assert "data" not in kwargs
+		assert args[0] == t_litterbox.ATM_API_URL
+		assert kwargs["data"] == {"expires": "1d"}
 		assert "file" in kwargs["files"]
 		assert kwargs["headers"] == {"User-Agent": "TauonTest/1.0"}
 
 
-def test_upload_kappa_rejects_bad_responses() -> None:
+def test_upload_atm_rejects_bad_responses() -> None:
 	with patch.object(t_litterbox.requests, "post", return_value=MagicMock(status_code=500, text="error")):
-		assert t_litterbox._upload(b"x", "agent", host=t_litterbox.HOST_KAPPA) is None
+		assert t_litterbox._upload(b"x", "agent", host=t_litterbox.HOST_ATM) is None
 
 	bad_json = MagicMock(status_code=200, text="not-json")
 	bad_json.json.side_effect = ValueError("bad json")
 	with patch.object(t_litterbox.requests, "post", return_value=bad_json):
-		assert t_litterbox._upload(b"x", "agent", host=t_litterbox.HOST_KAPPA) is None
+		assert t_litterbox._upload(b"x", "agent", host=t_litterbox.HOST_ATM) is None
 
 	missing_link = MagicMock(status_code=200)
 	missing_link.json.return_value = {"id": "abc"}
 	with patch.object(t_litterbox.requests, "post", return_value=missing_link):
-		assert t_litterbox._upload(b"x", "agent", host=t_litterbox.HOST_KAPPA) is None
+		assert t_litterbox._upload(b"x", "agent", host=t_litterbox.HOST_ATM) is None
 
 	with patch.object(t_litterbox.requests, "post", side_effect=RuntimeError("boom")):
-		assert t_litterbox._upload(b"x", "agent", host=t_litterbox.HOST_KAPPA) is None
+		assert t_litterbox._upload(b"x", "agent", host=t_litterbox.HOST_ATM) is None
 
 
 def test_cache_separates_hosts_and_migrates_legacy(tmp_path: Path) -> None:
@@ -69,33 +70,36 @@ def test_cache_separates_hosts_and_migrates_legacy(tmp_path: Path) -> None:
 		"version": t_litterbox.CACHE_VERSION,
 		"entries": {
 			"deadbeef": {"url": "https://litter.catbox.moe/old.jpg", "time": now},
+			"kappa:deadbeef": {"url": "https://kappa.gay/old.jpg", "time": now},
+			"atm:expired": {"url": "https://atm.rip/old.jpg", "time": now - 25 * 3600},
 		},
 	}
 	(tmp_path / t_litterbox.CACHE_FILENAME).write_text(json.dumps(legacy))
 
 	cache = t_litterbox.LitterboxCache(tmp_path)
 	cache.load()
+	assert set(cache.entries) == {"litterbox:deadbeef"}
 	assert cache.get("deadbeef", t_litterbox.HOST_LITTERBOX) == "https://litter.catbox.moe/old.jpg"
-	assert cache.get("deadbeef", t_litterbox.HOST_KAPPA) is None
+	assert cache.get("deadbeef", t_litterbox.HOST_ATM) is None
 
-	cache.put("deadbeef", "https://kappa.gay/7U4Oo8", t_litterbox.HOST_KAPPA)
+	cache.put("deadbeef", "https://atm.rip/7U4Oo8", t_litterbox.HOST_ATM)
 	cache.save()
 
 	reloaded = t_litterbox.LitterboxCache(tmp_path)
 	reloaded.load()
 	assert reloaded.get("deadbeef", t_litterbox.HOST_LITTERBOX) == "https://litter.catbox.moe/old.jpg"
-	assert reloaded.get("deadbeef", t_litterbox.HOST_KAPPA) == "https://kappa.gay/7U4Oo8"
+	assert reloaded.get("deadbeef", t_litterbox.HOST_ATM) == "https://atm.rip/7U4Oo8"
 
 
 def test_disable_and_refusal_are_per_host(tmp_path: Path) -> None:
 	cache = t_litterbox.LitterboxCache(tmp_path)
 	cache.disable_uploads(t_litterbox.HOST_LITTERBOX)
 	assert cache.is_upload_disabled(t_litterbox.HOST_LITTERBOX)
-	assert not cache.is_upload_disabled(t_litterbox.HOST_KAPPA)
+	assert not cache.is_upload_disabled(t_litterbox.HOST_ATM)
 
 	cache.refuse(1, 0, t_litterbox.HOST_LITTERBOX)
 	assert cache.recently_refused(1, 0, t_litterbox.HOST_LITTERBOX)
-	assert not cache.recently_refused(1, 0, t_litterbox.HOST_KAPPA)
+	assert not cache.recently_refused(1, 0, t_litterbox.HOST_ATM)
 
 
 def test_get_uploaded_art_url_uses_selected_host(tmp_path: Path) -> None:
@@ -105,7 +109,7 @@ def test_get_uploaded_art_url_uses_selected_host(tmp_path: Path) -> None:
 	art_gen.get_sources.return_value = [(1, "")]
 	art_gen.get_source_raw.side_effect = lambda *_a, **_k: io.BytesIO(png)
 
-	prefs = SimpleNamespace(discord_art_upload_host=t_litterbox.HOST_KAPPA)
+	prefs = SimpleNamespace(discord_art_upload_host=t_litterbox.HOST_ATM)
 	tauon = SimpleNamespace(
 		prefs=prefs,
 		litterbox=cache,
@@ -125,16 +129,16 @@ def test_get_uploaded_art_url_uses_selected_host(tmp_path: Path) -> None:
 	)
 
 	mock_resp = MagicMock(status_code=200)
-	mock_resp.json.return_value = {"id": "7U4Oo8", "link": "https://kappa.gay/7U4Oo8"}
+	mock_resp.json.return_value = {"url": "https://atm.rip/7U4Oo8"}
 	with patch.object(t_litterbox.requests, "post", return_value=mock_resp) as post:
 		url = t_litterbox.get_uploaded_art_url(tauon, tr)
-		assert url == "https://kappa.gay/7U4Oo8"
+		assert url == "https://atm.rip/7U4Oo8"
 		assert post.call_count == 1
-		assert post.call_args[0][0] == t_litterbox.KAPPA_API_URL
+		assert post.call_args[0][0] == t_litterbox.ATM_API_URL
 
 		# Second call hits cache without another POST
 		url2 = t_litterbox.get_uploaded_art_url(tauon, tr)
-		assert url2 == "https://kappa.gay/7U4Oo8"
+		assert url2 == "https://atm.rip/7U4Oo8"
 		assert post.call_count == 1
 
 
@@ -149,13 +153,13 @@ def test_config_roundtrip_and_prefs_sync(tmp_path: Path) -> None:
 	cf.sync_add("bool", "discord-litterbox-upload", fields["discord_litterbox_upload"])
 	cf.sync_add("string", "discord-art-upload-host", fields["discord_art_upload_host"])
 	cf.update_value("discord-litterbox-upload", True)
-	cf.update_value("discord-art-upload-host", t_litterbox.HOST_KAPPA)
+	cf.update_value("discord-art-upload-host", t_litterbox.HOST_ATM)
 	cf.dump(str(conf_path))
 
 	cf2 = t_config.Config()
 	cf2.load(str(conf_path))
 	assert cf2.sync_add("bool", "discord-litterbox-upload", False) is True
-	assert cf2.sync_add("string", "discord-art-upload-host", "litterbox") == t_litterbox.HOST_KAPPA
+	assert cf2.sync_add("string", "discord-art-upload-host", "litterbox") == t_litterbox.HOST_ATM
 
 	# Verify every cf.sync_add call in t_main.py uses a valid Config var_type
 	t_main_path = Path(t_litterbox.__file__).with_name("t_main.py")

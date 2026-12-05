@@ -37342,7 +37342,7 @@ class Over:
 			_("Last.fm link button"): "discord rich presence lastfm last.fm button link",
 			_("Tauon website button"): "discord rich presence website button link",
 			_("Keep idle"): "discord rich presence idle paused status",
-			_("Upload album art"): "discord rich presence cover art image upload catbox litterbox kappa.gay kappa",
+			_("Upload album art"): "discord rich presence cover art image upload catbox litterbox atm.rip atm",
 			_("Auto-search lyrics"): "lyrics search fetch automatic download words karaoke",
 			_("Search within lyrics"): "lyrics global search find words slow lag performance",
 			_("Enable scrobbling"): "scrobble scrobbling lastfm last.fm listenbrainz maloja history",
@@ -39042,7 +39042,7 @@ class Over:
 			(
 				(_("Off"), art_upload_host == "off", lambda: set_art_upload_host("off")),
 				("catbox.moe", art_upload_host == "litterbox", lambda: set_art_upload_host("litterbox")),
-				("kappa.gay", art_upload_host == "kappa", lambda: set_art_upload_host("kappa")),
+				("atm.rip", art_upload_host == "atm", lambda: set_art_upload_host("atm")),
 			),
 			hint=_("Upload track album art for Discord Rich Presence"),
 		)
@@ -62308,8 +62308,10 @@ def load_prefs(bag: Bag) -> None:
 		"Upload local album art for Discord rich presence")
 	prefs.discord_art_upload_host = cf.sync_add(
 		"string", "discord-art-upload-host", prefs.discord_art_upload_host,
-		"Image host for Discord rich presence album art ('litterbox' or 'kappa')")
-	if prefs.discord_art_upload_host not in ("litterbox", "kappa"):
+		"Image host for Discord rich presence album art ('litterbox' or 'atm')")
+	if prefs.discord_art_upload_host == "kappa":
+		prefs.discord_art_upload_host = "atm"
+	elif prefs.discord_art_upload_host not in ("litterbox", "atm"):
 		prefs.discord_art_upload_host = "litterbox"
 	if prefs.discord_card_layout not in ("title_artist", "artist_title"):
 		prefs.discord_card_layout = "title_artist"
