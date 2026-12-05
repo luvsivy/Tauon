@@ -4,8 +4,8 @@
 
 Discord has no client-side upload API, so local art has to live on a public URL
 its media proxy can fetch. atm.rip is used over litterbox because it serves
-uploads back over GET with their real content type and no expiry, where
-litterbox links die after 72 hours.
+uploads back over GET with their real content type, and uploads can be given a
+1 day expiry so nothing we publish outlives its use.
 
 Embedded art is always allowed. A file on disk is only published if its name
 looks like cover art and it isn't loose in the user's home, Documents,
@@ -42,10 +42,11 @@ if TYPE_CHECKING:
 
 API_URL = "https://atm.rip/up"
 
-# Anonymous links have no expiry today, but refresh before the 30 day window
-# the site documents, so a policy change cannot leave Discord holding a dead URL
-RETENTION_S = 30 * 24 * 60 * 60
-EXPIRY_MARGIN_S = 24 * 60 * 60
+# Uploads are created with a 1 day expiry; refresh an hour before that so
+# Discord never holds a URL that has already been swept
+UPLOAD_EXPIRY = "1d"
+RETENTION_S = 24 * 60 * 60
+EXPIRY_MARGIN_S = 60 * 60
 
 # Self-imposed limit, only checked when we actually need to upload
 RATE_LIMIT_COUNT = 20
@@ -219,6 +220,7 @@ def _upload(data: bytes, agent: str) -> str | None:
 	try:
 		response = requests.post(
 			API_URL,
+			data={"expires": UPLOAD_EXPIRY},
 			files={"file": (hashlib.sha256(data).hexdigest()[:16] + ".jpg", data, "image/jpeg")},
 			headers=headers,
 			timeout=30,

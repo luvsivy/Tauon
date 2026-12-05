@@ -61282,7 +61282,7 @@ def load_prefs(bag: Bag) -> None:
 		"Keep Discord rich presence visible while playback is idle")
 	prefs.discord_atmrip_upload = cf.sync_add(
 		"bool", "discord-atmrip-upload", prefs.discord_atmrip_upload,
-		"Upload local album art to atm.rip for Discord rich presence")
+		"Upload local album art to atm.rip (1 day expiry) for Discord rich presence")
 	prefs.discord_litterbox_upload = cf.sync_add(
 		"bool", "discord-litterbox-upload", prefs.discord_litterbox_upload,
 		"Upload local album art to litterbox.catbox.moe (3 day expiry) for Discord rich presence")
