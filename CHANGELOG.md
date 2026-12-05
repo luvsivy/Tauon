@@ -2,6 +2,10 @@
 Changelog
 ---------
 
+### Unreleased
+
+ - Added atm.rip album art upload for Discord rich presence
+
 ### v15.0.0
 
  - Added Candy Factory skin
