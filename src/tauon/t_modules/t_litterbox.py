@@ -1,6 +1,6 @@
 # Copyright © 2015-2026, Taiko2k captain(dot)gxj(at)gmail.com
 
-"""Upload local album art to Litterbox or atm.rip for Discord Rich Presence."""
+"""Upload local album art to Litterbox, atm.rip or kappa.gay for Discord Rich Presence."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ import json
 import logging
 import math
 import os
+import tempfile
 import threading
 import time
 from collections import deque
@@ -23,20 +24,29 @@ if TYPE_CHECKING:
 
 HOST_LITTERBOX = "litterbox"
 HOST_ATM = "atm"
+HOST_KAPPA = "kappa"
 HOST_LABELS = {
 	HOST_LITTERBOX: "Litterbox",
 	HOST_ATM: "atm.rip",
+	HOST_KAPPA: "kappa.gay",
 }
 
-ART_URL_PREFIXES = {HOST_LITTERBOX: "https://litter.catbox.moe/", HOST_ATM: "https://atm.rip/"}
+ART_URL_PREFIXES = {
+	HOST_LITTERBOX: "https://litter.catbox.moe/",
+	HOST_ATM: "https://atm.rip/",
+	HOST_KAPPA: "https://kappa.gay/",
+}
 
 API_URL = "https://litterbox.catbox.moe/resources/internals/api.php"
 ATM_API_URL = "https://atm.rip/up"
+KAPPA_API_URL = "https://kappa.gay/api/upload"
+KAPPA_DELETE_URL = "https://kappa.gay/api/delete"
 
 # Litterbox accepts 1h, 12h, 24h and 72h
 RETENTION = "72h"
 ATM_RETENTION = "1d"
-RETENTION_SECONDS = {HOST_LITTERBOX: 72 * 60 * 60, HOST_ATM: 24 * 60 * 60}
+RETENTION_SECONDS = {HOST_LITTERBOX: 72 * 3600, HOST_ATM: 24 * 3600, HOST_KAPPA: 24 * 3600}
+KAPPA_CLEANUP_INTERVAL_S = 5 * 60
 # Expire links early so we never hand Discord one that dies mid-display
 EXPIRY_MARGIN_S = 30 * 60
 
@@ -139,6 +149,7 @@ class LitterboxCache:
 	def __init__(self, user_directory: Path) -> None:
 		self.path: Path = Path(user_directory) / CACHE_FILENAME
 		self.lock = threading.Lock()
+		self.kappa_deletions: dict[str, float] = {}
 		# "<host>:<image hash>" -> (url, upload time as epoch seconds)
 		self.entries: dict[str, tuple[str, float]] = {}
 		# Upload timestamps inside the rate limit window
@@ -168,6 +179,13 @@ class LitterboxCache:
 				logging.warning("Ignoring litterbox cache with unexpected format")
 				return
 
+			deletions = data.get("kappa_deletions")
+			if isinstance(deletions, dict):
+				self.kappa_deletions.update(
+					(key, deadline) for key, deadline in deletions.items()
+					if key and type(deadline) in (int, float) and math.isfinite(deadline)
+				)
+
 			entries = data.get("entries")
 			if not isinstance(entries, dict):
 				return
@@ -183,6 +201,11 @@ class LitterboxCache:
 					host, digest = HOST_LITTERBOX, raw_key
 				if host not in HOST_LABELS or not _valid_art_url(url, host) or not math.isfinite(uploaded_at):
 					continue
+				if host == HOST_KAPPA and not any(
+					deadline == uploaded_at + RETENTION_SECONDS[HOST_KAPPA]
+					for deadline in self.kappa_deletions.values()
+				):
+					continue
 				self.entries[f"{host}:{digest}"] = (url, uploaded_at)
 
 			removed = self._prune_locked()
@@ -191,24 +214,56 @@ class LitterboxCache:
 
 	def save(self) -> None:
 		with self.lock:
-			if not self.loaded and not self.entries:
+			if not self.loaded and not self.entries and not self.kappa_deletions:
 				# Don't truncate an existing file we never read
 				return
 			self._prune_locked()
 			payload = {
 				"version": CACHE_VERSION,
+				"kappa_deletions": self.kappa_deletions,
 				"entries": {
 					digest: {"url": url, "time": uploaded_at}
 					for digest, (url, uploaded_at) in self.entries.items()
 				},
 			}
 			try:
-				tmp = self.path.with_suffix(".json.tmp")
-				with tmp.open("w") as file:
-					json.dump(payload, file)
-				tmp.replace(self.path)
+				with tempfile.NamedTemporaryFile(mode="w", dir=self.path.parent, delete=False) as file:
+					tmp = Path(file.name)
+					try:
+						json.dump(payload, file)
+						file.close()
+						tmp.replace(self.path)
+					finally:
+						tmp.unlink(missing_ok=True)
 			except Exception:
 				logging.exception("Failed to save litterbox_cache.json")
+
+	def record_kappa_upload(self, digest: str, url: str, key: str) -> None:
+		with self.lock:
+			now = time.time()
+			self.kappa_deletions[key] = now + RETENTION_SECONDS[HOST_KAPPA]
+			if _valid_art_url(url, HOST_KAPPA):
+				self.entries[f"{HOST_KAPPA}:{digest}"] = (url, now)
+		self.save()
+
+	def delete_expired_kappa_uploads(self) -> None:
+		with self.lock:
+			now = time.time()
+			expired = [key for key, deadline in self.kappa_deletions.items() if deadline <= now]
+
+		for key in expired:
+			if _delete_kappa(key):
+				with self.lock:
+					self.kappa_deletions.pop(key, None)
+				self.save()
+
+	def start_kappa_cleanup(self) -> None:
+		def worker() -> None:
+			while True:
+				self.delete_expired_kappa_uploads()
+				time.sleep(KAPPA_CLEANUP_INTERVAL_S)
+
+		threading.Thread(target=worker, name="Kappa upload cleanup", daemon=True).start()
 
 	# --- expiry ---
 
@@ -432,6 +487,45 @@ def _upload_atm(data: bytes, agent: str, filename: str) -> str | None:
 	return link
 
 
+def _upload_kappa(data: bytes, agent: str) -> tuple[str, str] | None:
+	filename = hashlib.sha256(data).hexdigest()[:16] + ".jpg"
+	try:
+		response = requests.post(
+			KAPPA_API_URL,
+			files={"file": (filename, data, "image/jpeg")},
+			headers={"User-Agent": agent},
+			timeout=30,
+		)
+		response.raise_for_status()
+		payload = response.json()
+	except (requests.RequestException, ValueError):
+		logging.warning("kappa.gay: upload request failed")
+		return None
+
+	key = payload.get("key") if isinstance(payload, dict) else None
+	if not isinstance(key, str) or not key:
+		logging.warning("kappa.gay: upload did not return a deletion key")
+		return None
+	url = payload.get("link")
+	return (url if isinstance(url, str) else "", key)
+
+
+def _delete_kappa(key: str) -> bool:
+	try:
+		response = requests.get(KAPPA_DELETE_URL, params={"key": key}, timeout=10, allow_redirects=False)
+		response.raise_for_status()
+		payload = response.json()
+	except (requests.RequestException, ValueError):
+		logging.warning("kappa.gay: deletion request failed, will retry")
+		return False
+
+	if response.status_code == 200 and isinstance(payload, dict) and payload.get("success") is True:
+		return True
+
+	logging.warning("kappa.gay: deletion was not confirmed, will retry")
+	return False
+
+
 def _upload(data: bytes, agent: str, host: str = HOST_LITTERBOX) -> str | None:
 	"POST the art to the selected host, returning the public URL or None."
 	filename = hashlib.sha256(data).hexdigest()[:16] + ".jpg"
@@ -485,11 +579,22 @@ def get_uploaded_art_url(tauon: Tauon, tr: TrackClass, host: str | None = None) 
 	if not cache.reserve_upload(host):
 		return None
 
-	url = _upload(data, tauon.t_agent, host=host)
+	if host == HOST_KAPPA:
+		uploaded = _upload_kappa(data, tauon.t_agent)
+		url = None
+		if uploaded is not None:
+			link, key = uploaded
+			cache.record_kappa_upload(digest, link, key)
+			if _valid_art_url(link, HOST_KAPPA):
+				url = link
+	else:
+		url = _upload(data, tauon.t_agent, host=host)
+		if url is not None:
+			cache.put(digest, url, host)
+
 	if url is None:
 		cache.defer_uploads(host)
 		return None
 
-	cache.put(digest, url, host)
 	logging.info(f"{label}: uploaded art for {tr.album or tr.title!r}")
 	return url

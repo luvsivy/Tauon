@@ -186,3 +186,54 @@ def test_config_roundtrip_and_prefs_sync(tmp_path: Path) -> None:
 				found_host_sync = True
 	assert found_host_sync
 	assert callable(t_discord.discord_loop_entrypoint)
+
+
+def test_kappa_upload_and_delete_use_documented_api() -> None:
+	upload = MagicMock()
+	upload.json.return_value = {"link": "https://kappa.gay/test", "key": "test-key"}
+	deletion = MagicMock(status_code=200)
+	deletion.json.return_value = {"success": True}
+
+	with patch.object(t_litterbox.requests, "post", return_value=upload) as post:
+		assert t_litterbox._upload_kappa(b"jpeg", "TauonTest") == ("https://kappa.gay/test", "test-key")
+		assert post.call_args.args == (t_litterbox.KAPPA_API_URL,)
+		assert post.call_args.kwargs["files"]["file"][1:] == (b"jpeg", "image/jpeg")
+		upload.json.return_value.pop("key")
+		assert t_litterbox._upload_kappa(b"jpeg", "TauonTest") is None
+
+	with patch.object(t_litterbox.requests, "get", return_value=deletion) as get:
+		assert t_litterbox._delete_kappa("test-key")
+		assert get.call_args.args == (t_litterbox.KAPPA_DELETE_URL,)
+		assert get.call_args.kwargs["params"] == {"key": "test-key"}
+		assert get.call_args.kwargs["allow_redirects"] is False
+
+
+def test_kappa_cleanup_survives_cache_expiry_and_restarts(tmp_path: Path, monkeypatch) -> None:
+	host = t_litterbox.HOST_KAPPA
+	now = 100_000.0
+	monkeypatch.setattr(t_litterbox.time, "time", lambda: now)
+	cache = t_litterbox.LitterboxCache(tmp_path)
+	cache.load()
+	cache.record_kappa_upload("digest", "https://kappa.gay/test", "test-key")
+
+	with patch.object(t_litterbox, "_delete_kappa", side_effect=[False, True]) as delete:
+		now += t_litterbox.RETENTION_SECONDS[host] - t_litterbox.EXPIRY_MARGIN_S
+		cache = t_litterbox.LitterboxCache(tmp_path)
+		cache.load()
+		assert cache.get("digest", host) is None
+		cache.delete_expired_kappa_uploads()
+		delete.assert_not_called()
+
+		now += t_litterbox.EXPIRY_MARGIN_S
+		cache.delete_expired_kappa_uploads()
+		delete.assert_called_once_with("test-key")
+
+		cache = t_litterbox.LitterboxCache(tmp_path)
+		cache.load()
+		cache.delete_expired_kappa_uploads()
+		assert delete.call_count == 2
+
+		cache = t_litterbox.LitterboxCache(tmp_path)
+		cache.load()
+		cache.delete_expired_kappa_uploads()
+		assert delete.call_count == 2
