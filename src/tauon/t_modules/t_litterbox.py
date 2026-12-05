@@ -1,16 +1,6 @@
 # Copyright © 2015-2026, Taiko2k captain(dot)gxj(at)gmail.com
 
-"""Upload album art to an image host for use as Discord rich presence art.
-
-Discord has no client-side upload API, so local art has to live on a public URL
-its media proxy can fetch. Litterbox (litterbox.catbox.moe, 3 day expiry) is the
-default host, with atm.rip available as an alternative.
-
-Embedded art is always allowed. A file on disk is only published if its name
-looks like cover art and it isn't loose in the user's home, Documents,
-Downloads or Pictures folder. Anything rejected falls back to the MusicBrainz
-lookup, which publishes nothing
-"""
+"""Upload local album art to Litterbox or atm.rip for Discord Rich Presence."""
 
 from __future__ import annotations
 
@@ -18,6 +8,7 @@ import hashlib
 import io
 import json
 import logging
+import math
 import os
 import threading
 import time
@@ -37,6 +28,8 @@ HOST_LABELS = {
 	HOST_ATM: "atm.rip",
 }
 
+ART_URL_PREFIXES = {HOST_LITTERBOX: "https://litter.catbox.moe/", HOST_ATM: "https://atm.rip/"}
+
 API_URL = "https://litterbox.catbox.moe/resources/internals/api.php"
 ATM_API_URL = "https://atm.rip/up"
 
@@ -50,6 +43,7 @@ EXPIRY_MARGIN_S = 30 * 60
 # Self-imposed limit, only checked when we actually need to upload
 RATE_LIMIT_COUNT = 20
 RATE_LIMIT_WINDOW_S = 10 * 60
+UPLOAD_RETRY_DELAY_S = 5 * 60
 
 # Discord renders the large image at a few hundred pixels
 MAX_UPLOAD_DIM = 400
@@ -154,9 +148,7 @@ class LitterboxCache:
 		# or cycling the art re-evaluates instead of inheriting a prior refusal
 		self.negative: dict[tuple[str, int, int], float] = {}
 		self.loaded: bool = False
-		# Hosts that failed an upload this session; cached art still works,
-		# nothing new is sent to that host, while other hosts remain usable
-		self.disabled_hosts: set[str] = set()
+		self.retry_after: dict[str, float] = {}
 
 	# --- persistence ---
 
@@ -184,16 +176,12 @@ class LitterboxCache:
 				try:
 					url = record["url"]
 					uploaded_at = float(record["time"])
-				except Exception:
-					continue
-				if not isinstance(url, str) or not url.startswith("https://"):
+				except (KeyError, TypeError, ValueError, OverflowError):
 					continue
 				host, separator, digest = raw_key.partition(":")
 				if not separator:
 					host, digest = HOST_LITTERBOX, raw_key
-				if host not in HOST_LABELS or url.startswith("https://kappa.gay/"):
-					continue
-				if host == HOST_ATM and not url.startswith("https://atm.rip/"):
+				if host not in HOST_LABELS or not _valid_art_url(url, host) or not math.isfinite(uploaded_at):
 					continue
 				self.entries[f"{host}:{digest}"] = (url, uploaded_at)
 
@@ -259,34 +247,22 @@ class LitterboxCache:
 		with self.lock:
 			self.entries[f"{host}:{digest}"] = (url, time.time())
 
-	# --- rate limiting ---
-
-	def rate_limit_ok(self) -> bool:
-		"""True if an upload is allowed right now. Does not consume budget."""
-		now = time.time()
+	def reserve_upload(self, host: str) -> bool:
+		now = time.monotonic()
 		with self.lock:
-			while self.uploads and now - self.uploads[0] > RATE_LIMIT_WINDOW_S:
+			if now < self.retry_after.get(host, 0):
+				return False
+			while self.uploads and now - self.uploads[0] >= RATE_LIMIT_WINDOW_S:
 				self.uploads.popleft()
-			return len(self.uploads) < RATE_LIMIT_COUNT
+			if len(self.uploads) >= RATE_LIMIT_COUNT:
+				return False
+			self.uploads.append(now)
+			return True
 
-	def record_upload(self) -> None:
+	def defer_uploads(self, host: str) -> None:
 		with self.lock:
-			self.uploads.append(time.time())
-
-	# --- session kill switch ---
-
-	def is_upload_disabled(self, host: str = HOST_LITTERBOX) -> bool:
-		return host in self.disabled_hosts
-
-	def disable_uploads(self, host: str = HOST_LITTERBOX) -> None:
-		"""Stop uploading to a host for the rest of the session after a failure."""
-		if host not in self.disabled_hosts:
-			self.disabled_hosts.add(host)
-			label = HOST_LABELS.get(host, host)
-			logging.warning(
-				f"{label}: upload failed, no further art will be uploaded to "
-				f"{label} this session. Already uploaded art still works, and "
-				f"new art falls back to Cover Art Archive.")
+			self.retry_after[host] = time.monotonic() + UPLOAD_RETRY_DELAY_S
+		logging.warning("%s: retrying uploads in %d minutes", HOST_LABELS[host], UPLOAD_RETRY_DELAY_S // 60)
 
 	# --- per-track refusal memo ---
 
@@ -343,7 +319,7 @@ def _read_art_bytes(tauon: Tauon, tr: TrackClass, offset: int) -> tuple[bytes, i
 		source_image = art.get_source_raw(offset, sources, tr)
 		if source_image is None:
 			return None
-		raw = source_image.read()
+		raw = source_image.read(MAX_SOURCE_BYTES + 1)
 	except Exception:
 		logging.exception("Litterbox: failed to read art source")
 		return None
@@ -384,6 +360,16 @@ def _prepare_upload(raw: bytes) -> bytes | None:
 	return out.getvalue()
 
 
+def _valid_art_url(url: object, host: str) -> bool:
+	prefix = ART_URL_PREFIXES[host]
+	return (
+		isinstance(url, str)
+		and url.startswith(prefix)
+		and len(url) > len(prefix)
+		and not any(char.isspace() for char in url)
+	)
+
+
 def _upload_litterbox(data: bytes, agent: str, filename: str) -> str | None:
 	"POST the art to litterbox, returning the public URL or None."
 	try:
@@ -400,7 +386,7 @@ def _upload_litterbox(data: bytes, agent: str, filename: str) -> str | None:
 		return None
 
 	body = (response.text or "").strip()
-	if response.status_code != 200 or not body.startswith("https://"):
+	if response.status_code != 200 or not _valid_art_url(body, HOST_LITTERBOX):
 		# Litterbox answers every rejection with 412 and puts the reason in the
 		# body, e.g. "No files given." or "Bad file type!", so the status alone
 		# says nothing about what went wrong
@@ -430,21 +416,18 @@ def _upload_atm(data: bytes, agent: str, filename: str) -> str | None:
 		return None
 
 	if response.status_code != 200:
-		body = (response.text or "").strip()
-		logging.warning(
-			f"atm.rip: upload rejected (HTTP {response.status_code}): {body[:200]!r}")
+		logging.warning("atm.rip: upload rejected (HTTP %d)", response.status_code)
 		return None
 
 	try:
 		payload = response.json()
-	except Exception:
-		body = (response.text or "").strip()
-		logging.warning(f"atm.rip: invalid JSON response: {body[:200]!r}")
+	except ValueError:
+		logging.warning("atm.rip: invalid JSON response")
 		return None
 
 	link = payload.get("url") if isinstance(payload, dict) else None
-	if not isinstance(link, str) or not link.startswith("https://atm.rip/"):
-		logging.warning(f"atm.rip: unexpected response payload: {str(payload)[:200]!r}")
+	if not isinstance(link, str) or not _valid_art_url(link, HOST_ATM):
+		logging.warning("atm.rip: response did not include a valid image URL")
 		return None
 	return link
 
@@ -458,15 +441,7 @@ def _upload(data: bytes, agent: str, host: str = HOST_LITTERBOX) -> str | None:
 
 
 def get_uploaded_art_url(tauon: Tauon, tr: TrackClass, host: str | None = None) -> str | None:
-	"""Return a public URL for this track's art, uploading it if needed.
-
-	The art published is whichever image the folder's cycle position currently
-	selects, so the front/back/inlay the user picked is what Discord shows.
-
-	None means the caller should fall back to the MusicBrainz lookup: no local
-	art, art we won't publish, the rate limit hit, or an upload having failed
-	earlier this session.
-	"""
+	"""Return a cached or newly uploaded art URL, or None for fallback art."""
 	if host is None:
 		host = getattr(tauon.prefs, "discord_art_upload_host", HOST_LITTERBOX)
 	if host not in HOST_LABELS:
@@ -480,8 +455,6 @@ def get_uploaded_art_url(tauon: Tauon, tr: TrackClass, host: str | None = None) 
 	if getattr(tr, "is_network", False) or tr.file_ext == "RADIO":
 		return None
 
-	# Cheap dict read, so the refusal memo below can be per host & cycle position
-	# without paying for a source list and a re-hash on every refresh
 	offset = current_art_offset(tauon, tr)
 	if cache.recently_refused(tr.index, offset, host):
 		return None
@@ -492,17 +465,10 @@ def get_uploaded_art_url(tauon: Tauon, tr: TrackClass, host: str | None = None) 
 		return None
 	raw, source_type, source_path = found
 
-	# Hash first, so identical art already up is reused whichever source it came
-	# from, without touching the network or the safety checks
 	digest = hashlib.sha256(raw).hexdigest()
 	cached_url = cache.get(digest, host)
 	if cached_url:
 		return cached_url
-
-	# Checked after the cache lookup, so already published art keeps showing
-	if cache.is_upload_disabled(host):
-		cache.refuse(tr.index, offset, host)
-		return None
 
 	if source_type == 0:
 		allowed, reason = file_is_safe_to_upload(source_path, tr)
@@ -511,23 +477,17 @@ def get_uploaded_art_url(tauon: Tauon, tr: TrackClass, host: str | None = None) 
 			cache.refuse(tr.index, offset, host)
 			return None
 
-	if not cache.rate_limit_ok():
-		logging.info(
-			f"{label}: self rate limit reached "
-			f"({RATE_LIMIT_COUNT} per {RATE_LIMIT_WINDOW_S // 60} minutes), "
-			f"using MusicBrainz art for this track")
-		return None
-
 	data = _prepare_upload(raw)
 	if data is None:
 		cache.refuse(tr.index, offset, host)
 		return None
 
-	cache.record_upload()
+	if not cache.reserve_upload(host):
+		return None
+
 	url = _upload(data, tauon.t_agent, host=host)
 	if url is None:
-		cache.disable_uploads(host)
-		cache.refuse(tr.index, offset, host)
+		cache.defer_uploads(host)
 		return None
 
 	cache.put(digest, url, host)

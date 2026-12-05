@@ -262,7 +262,7 @@ from tauon.t_modules.t_extra import (  # noqa: E402
 from tauon.t_modules.t_window_state import WINDOW_STATE_FILENAME, WindowState, serialize_window_state
 from tauon.t_modules.t_guitar_chords import GuitarChords  # noqa: E402
 from tauon.t_modules.t_jellyfin import Jellyfin
-from tauon.t_modules.t_litterbox import LitterboxCache, get_uploaded_art_url  # noqa: E402
+from tauon.t_modules.t_litterbox import HOST_ATM, HOST_LABELS, HOST_LITTERBOX, LitterboxCache  # noqa: E402
 from tauon.t_modules.t_locale import get_translation_languages  # noqa: E402
 from tauon.t_modules.t_gallery_prefetch import GalleryPrefetch, album_is_singles, anchor_scroll, layout_usable, locate_scroll, scroll_anchor  # noqa: E402
 from tauon.t_modules.t_net_art import PENDING, NetArtFetcher, read_body, wants_net_art  # noqa: E402
@@ -39041,10 +39041,10 @@ class Over:
 			_("Upload album art"),
 			(
 				(_("Off"), art_upload_host == "off", lambda: set_art_upload_host("off")),
-				("catbox.moe", art_upload_host == "litterbox", lambda: set_art_upload_host("litterbox")),
-				("atm.rip", art_upload_host == "atm", lambda: set_art_upload_host("atm")),
+				(HOST_LABELS[HOST_LITTERBOX], art_upload_host == HOST_LITTERBOX, lambda: set_art_upload_host(HOST_LITTERBOX)),
+				(HOST_LABELS[HOST_ATM], art_upload_host == HOST_ATM, lambda: set_art_upload_host(HOST_ATM)),
 			),
-			hint=_("Upload track album art for Discord Rich Presence"),
+			hint=_("Upload local cover art to a public link for Discord."),
 		)
 
 	def settings_body_lyrics(self, rows: SettingsRows) -> None:
@@ -62310,9 +62310,9 @@ def load_prefs(bag: Bag) -> None:
 		"string", "discord-art-upload-host", prefs.discord_art_upload_host,
 		"Image host for Discord rich presence album art ('litterbox' or 'atm')")
 	if prefs.discord_art_upload_host == "kappa":
-		prefs.discord_art_upload_host = "atm"
-	elif prefs.discord_art_upload_host not in ("litterbox", "atm"):
-		prefs.discord_art_upload_host = "litterbox"
+		prefs.discord_art_upload_host = HOST_ATM
+	elif prefs.discord_art_upload_host not in HOST_LABELS:
+		prefs.discord_art_upload_host = HOST_LITTERBOX
 	if prefs.discord_card_layout not in ("title_artist", "artist_title"):
 		prefs.discord_card_layout = "title_artist"
 	if prefs.discord_member_list_display not in ("song", "artist"):

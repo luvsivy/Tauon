@@ -71,6 +71,8 @@ def test_cache_separates_hosts_and_migrates_legacy(tmp_path: Path) -> None:
 		"entries": {
 			"deadbeef": {"url": "https://litter.catbox.moe/old.jpg", "time": now},
 			"kappa:deadbeef": {"url": "https://kappa.gay/old.jpg", "time": now},
+			"litterbox:wrong-host": {"url": "https://example.com/cover.jpg", "time": now},
+			"atm:invalid-time": {"url": "https://atm.rip/cover.jpg", "time": "nan"},
 			"atm:expired": {"url": "https://atm.rip/old.jpg", "time": now - 25 * 3600},
 		},
 	}
@@ -91,11 +93,15 @@ def test_cache_separates_hosts_and_migrates_legacy(tmp_path: Path) -> None:
 	assert reloaded.get("deadbeef", t_litterbox.HOST_ATM) == "https://atm.rip/7U4Oo8"
 
 
-def test_disable_and_refusal_are_per_host(tmp_path: Path) -> None:
+def test_cooldown_and_refusal_are_per_host(tmp_path: Path, monkeypatch) -> None:
+	now = 1000.0
+	monkeypatch.setattr(t_litterbox.time, "monotonic", lambda: now)
 	cache = t_litterbox.LitterboxCache(tmp_path)
-	cache.disable_uploads(t_litterbox.HOST_LITTERBOX)
-	assert cache.is_upload_disabled(t_litterbox.HOST_LITTERBOX)
-	assert not cache.is_upload_disabled(t_litterbox.HOST_ATM)
+	cache.defer_uploads(t_litterbox.HOST_LITTERBOX)
+	assert not cache.reserve_upload(t_litterbox.HOST_LITTERBOX)
+	assert cache.reserve_upload(t_litterbox.HOST_ATM)
+	now += t_litterbox.UPLOAD_RETRY_DELAY_S
+	assert cache.reserve_upload(t_litterbox.HOST_LITTERBOX)
 
 	cache.refuse(1, 0, t_litterbox.HOST_LITTERBOX)
 	assert cache.recently_refused(1, 0, t_litterbox.HOST_LITTERBOX)

@@ -452,15 +452,13 @@ def discord_loop_entrypoint(main) -> None:
                     album += " "
 
                 if current_index != cached_art_track_index or (now - last_art_lookup) > 25:
-                    cached_art_track_index = current_index
                     last_art_lookup        = now
                     cached_large_image     = "tauon-standard"
                     cached_small_image     = None
                     rapid_skip = (now - last_sent_at) < 3.0 and current_index != last_sent_track_index
+                    cached_art_track_index = -1 if rapid_skip else current_index
                     if state_now != PlayingState.URL_STREAM and not rapid_skip:
                         url = None
-                        # None whenever the art isn't ours to publish or the
-                        # upload budget is spent, so CAA below is the fallback
                         if prefs.discord_litterbox_upload:
                             try:
                                 url = get_uploaded_art_url(main, tr)
