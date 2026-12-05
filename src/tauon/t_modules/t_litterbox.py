@@ -1,6 +1,6 @@
 # Copyright © 2015-2026, Taiko2k captain(dot)gxj(at)gmail.com
 
-"""Upload local album art to Litterbox or qu.ax for Discord Rich Presence."""
+"""Upload local album art to Litterbox or atm.rip for Discord Rich Presence."""
 
 from __future__ import annotations
 
@@ -10,7 +10,6 @@ import json
 import logging
 import math
 import os
-import re
 import threading
 import time
 from collections import deque
@@ -23,20 +22,21 @@ if TYPE_CHECKING:
 	from tauon.t_modules.t_main import Tauon, TrackClass
 
 HOST_LITTERBOX = "litterbox"
-HOST_QUAX = "quax"
+HOST_ATM = "atm"
 HOST_LABELS = {
 	HOST_LITTERBOX: "Litterbox",
-	HOST_QUAX: "qu.ax",
+	HOST_ATM: "atm.rip",
 }
 
-ART_URL_PREFIXES = {HOST_LITTERBOX: "https://litter.catbox.moe/", HOST_QUAX: "https://qu.ax/"}
+ART_URL_PREFIXES = {HOST_LITTERBOX: "https://litter.catbox.moe/", HOST_ATM: "https://atm.rip/"}
 
 API_URL = "https://litterbox.catbox.moe/resources/internals/api.php"
-QUAX_API_URL = "https://qu.ax/upload"
+ATM_API_URL = "https://atm.rip/up"
 
 # Litterbox accepts 1h, 12h, 24h and 72h
 RETENTION = "72h"
-RETENTION_SECONDS = {HOST_LITTERBOX: 72 * 60 * 60, HOST_QUAX: 24 * 60 * 60}
+ATM_RETENTION = "1d"
+RETENTION_SECONDS = {HOST_LITTERBOX: 72 * 60 * 60, HOST_ATM: 24 * 60 * 60}
 # Expire links early so we never hand Discord one that dies mid-display
 EXPIRY_MARGIN_S = 30 * 60
 
@@ -396,50 +396,47 @@ def _upload_litterbox(data: bytes, agent: str, filename: str) -> str | None:
 	return body
 
 
-def _upload_quax(data: bytes, agent: str, filename: str) -> str | None:
-	"""Upload art and check that the URL serves an image without a referrer."""
+def _upload_atm(data: bytes, agent: str, filename: str) -> str | None:
+	"POST the art to atm.rip, returning the public URL or None."
 	headers = {"User-Agent": agent}
+	token = os.environ.get("ATM_RIP_TOKEN", "").strip()
+	if token:
+		headers["Authorization"] = f"Bearer {token}"
+
 	try:
 		response = requests.post(
-			QUAX_API_URL,
-			files={"files[]": (filename, data, "image/jpeg")},
+			ATM_API_URL,
+			data={"expires": ATM_RETENTION},
+			files={"file": (filename, data, "image/jpeg")},
 			headers=headers,
 			timeout=30,
 		)
-		response.raise_for_status()
-		payload = response.json()
-	except (requests.RequestException, ValueError):
-		logging.exception("qu.ax: upload request failed")
+	except Exception:
+		logging.exception("atm.rip: upload request failed")
 		return None
 
-	files = payload.get("files") if isinstance(payload, dict) and payload.get("success") else None
-	entry = files[0] if isinstance(files, list) and len(files) == 1 else None
-	link = entry.get("url") if isinstance(entry, dict) else None
-	if not isinstance(link, str) or not _valid_art_url(link, HOST_QUAX):
-		logging.warning("qu.ax: response did not include a valid file URL")
+	if response.status_code != 200:
+		logging.warning("atm.rip: upload rejected (HTTP %d)", response.status_code)
 		return None
-
-	match = re.fullmatch(r"https://qu\.ax/([A-Za-z0-9]+)", link)
-	if match:
-		link = f"https://qu.ax/x/{match[1]}.jpg"
 
 	try:
-		with requests.get(link, headers=headers, stream=True, allow_redirects=False, timeout=10) as image:
-			if image.status_code == 200 and image.headers.get("Content-Type", "").split(";")[0] == "image/jpeg":
-				return link
-	except requests.RequestException:
-		logging.exception("qu.ax: image URL check failed")
+		payload = response.json()
+	except ValueError:
+		logging.warning("atm.rip: invalid JSON response")
 		return None
 
-	logging.warning("qu.ax: image URL is unavailable without a referrer")
-	return None
+	link = payload.get("url") if isinstance(payload, dict) else None
+	if not isinstance(link, str) or not _valid_art_url(link, HOST_ATM):
+		logging.warning("atm.rip: response did not include a valid image URL")
+		return None
+	return link
 
 
 def _upload(data: bytes, agent: str, host: str = HOST_LITTERBOX) -> str | None:
 	"POST the art to the selected host, returning the public URL or None."
 	filename = hashlib.sha256(data).hexdigest()[:16] + ".jpg"
-	if host == HOST_QUAX:
-		return _upload_quax(data, agent, filename)
+	if host == HOST_ATM:
+		return _upload_atm(data, agent, filename)
 	return _upload_litterbox(data, agent, filename)
 
 
