@@ -262,7 +262,7 @@ from tauon.t_modules.t_extra import (  # noqa: E402
 from tauon.t_modules.t_window_state import WINDOW_STATE_FILENAME, WindowState, serialize_window_state
 from tauon.t_modules.t_guitar_chords import GuitarChords  # noqa: E402
 from tauon.t_modules.t_jellyfin import Jellyfin
-from tauon.t_modules.t_litterbox import HOST_ATM, HOST_KAPPA, HOST_LABELS, HOST_LITTERBOX, LitterboxCache  # noqa: E402
+from tauon.t_modules.t_litterbox import HOST_ATM, HOST_LABELS, HOST_LITTERBOX, LitterboxCache  # noqa: E402
 from tauon.t_modules.t_locale import get_translation_languages  # noqa: E402
 from tauon.t_modules.t_gallery_prefetch import GalleryPrefetch, album_is_singles, anchor_scroll, layout_usable, locate_scroll, scroll_anchor  # noqa: E402
 from tauon.t_modules.t_net_art import PENDING, NetArtFetcher, read_body, wants_net_art  # noqa: E402
@@ -37342,7 +37342,7 @@ class Over:
 			_("Last.fm link button"): "discord rich presence lastfm last.fm button link",
 			_("Tauon website button"): "discord rich presence website button link",
 			_("Keep idle"): "discord rich presence idle paused status",
-			_("Upload album art"): "discord rich presence cover art image upload catbox litterbox atm.rip atm kappa.gay kappa",
+			_("Upload album art"): "discord rich presence cover art image upload catbox litterbox atm.rip atm",
 			_("Auto-search lyrics"): "lyrics search fetch automatic download words karaoke",
 			_("Search within lyrics"): "lyrics global search find words slow lag performance",
 			_("Enable scrobbling"): "scrobble scrobbling lastfm last.fm listenbrainz maloja history",
@@ -39043,7 +39043,6 @@ class Over:
 				(_("Off"), art_upload_host == "off", lambda: set_art_upload_host("off")),
 				(HOST_LABELS[HOST_LITTERBOX], art_upload_host == HOST_LITTERBOX, lambda: set_art_upload_host(HOST_LITTERBOX)),
 				(HOST_LABELS[HOST_ATM], art_upload_host == HOST_ATM, lambda: set_art_upload_host(HOST_ATM)),
-				(HOST_LABELS[HOST_KAPPA], art_upload_host == HOST_KAPPA, lambda: set_art_upload_host(HOST_KAPPA)),
 			),
 			hint=_("Upload local cover art to a public link for Discord."),
 		)
@@ -62309,8 +62308,10 @@ def load_prefs(bag: Bag) -> None:
 		"Upload local album art for Discord rich presence")
 	prefs.discord_art_upload_host = cf.sync_add(
 		"string", "discord-art-upload-host", prefs.discord_art_upload_host,
-		"Image host for Discord rich presence album art ('litterbox', 'atm' or 'kappa')")
-	if prefs.discord_art_upload_host not in HOST_LABELS:
+		"Image host for Discord rich presence album art ('litterbox' or 'atm')")
+	if prefs.discord_art_upload_host == "kappa":
+		prefs.discord_art_upload_host = HOST_ATM
+	elif prefs.discord_art_upload_host not in HOST_LABELS:
 		prefs.discord_art_upload_host = HOST_LITTERBOX
 	if prefs.discord_card_layout not in ("title_artist", "artist_title"):
 		prefs.discord_card_layout = "title_artist"
@@ -65702,7 +65703,6 @@ def main(holder: Holder) -> None:
 
 	# Drops links that expired while closed, so they re-upload on demand
 	tauon.litterbox.load()
-	tauon.litterbox.start_kappa_cleanup()
 
 	# Retry scrobbles left unsent last session
 	tauon.lfm_scrobbler.queue.load()
